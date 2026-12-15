@@ -174,10 +174,7 @@ jobs:
         id: vcpkg-restore
         uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
-          path: |
-            vcpkg
-            !vcpkg/buildtrees
-            !vcpkg/packages
+          path: vcpkg
           key: vcpkg-root-v1-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
 
       - name: Setup vcpkg
@@ -193,8 +190,26 @@ jobs:
               git -C $root fetch -q --depth 1 https://github.com/microsoft/vcpkg.git $baseline
               git -C $root checkout -q FETCH_HEAD
               & "$root\bootstrap-vcpkg.bat" -disableMetrics
+
+              # Fetch the exact tool versions vcpkg install wants, so the cache holds them.
+              $env:VCPKG_FORCE_DOWNLOADED_BINARIES = "1"
+              foreach ($tool in "cmake", "ninja", "nuget") {
+                  & "$root\vcpkg.exe" fetch $tool
+              }
+
+              # The archives are not needed once vcpkg has extracted them into downloads\tools.
+              Get-ChildItem "$root\downloads" -File | Remove-Item
           }
           "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+
+      # Saved before vcpkg install, so the cache holds no port sources or build tools of one job.
+      # Pull requests only restore, so the cache changes only after changes reach main.
+      - name: Save vcpkg
+        if: ${{ contains(inputs.preset, 'vcpkg') && github.event_name != 'pull_request' && steps.vcpkg-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: vcpkg
+          key: ${{ steps.vcpkg-restore.outputs.cache-primary-key }}
 
       - name: Configure NuGet Source for vcpkg Binary Cache
         if: contains(inputs.preset, 'vcpkg')
@@ -235,18 +250,6 @@ jobs:
 
           Write-Host "Build flags: $($buildFlags -join ' | ')"
           cmake --preset ${{ inputs.preset }} $buildFlags
-
-      # Saved after configure, so the cache holds the tools vcpkg downloads during install.
-      # Pull requests only restore, so the cache changes only after changes reach main.
-      - name: Save vcpkg
-        if: ${{ contains(inputs.preset, 'vcpkg') && github.event_name != 'pull_request' && steps.vcpkg-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: |
-            vcpkg
-            !vcpkg/buildtrees
-            !vcpkg/packages
-          key: ${{ steps.vcpkg-restore.outputs.cache-primary-key }}
 
       - name: Reset ccache Statistics
         if: steps.ccache.outcome == 'success'
